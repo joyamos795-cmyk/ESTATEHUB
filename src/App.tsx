@@ -45,6 +45,13 @@ interface PaymentRow {
   created_at: string;
 }
 
+const BOOST_RANK: Record<Listing["boost_tier"], number> = {
+  VIP: 4,
+  Featured: 3,
+  Spotlight: 2,
+  None: 1,
+};
+
 const DEMO_LISTINGS: Listing[] = [
   {
     id: "demo-1",
@@ -121,45 +128,99 @@ export default function App() {
     refreshData();
     if (!supabase) return;
     supabase.auth.getSession().then(({ data }) => {
-      if (data.session?.user) loadProfile(data.session.user.id, data.session.user.email || "");
+      if (data.session?.user) {
+        loadProfile(data.session.user.id, data.session.user.email || "");
+      }
     });
     const { data: listener } = supabase.auth.onAuthStateChange((_e, session) => {
-      if (session?.user) loadProfile(session.user.id, session.user.email || "");
-      else setProfile(null);
+      if (session?.user) {
+        loadProfile(session.user.id, session.user.email || "");
+      } else {
+        setProfile(null);
+      }
     });
     return () => listener.subscription.unsubscribe();
   }, []);
 
   async function refreshData() {
     if (!supabase) return;
-    const { data: lData } = await supabase.from("listings").select("*").order("created_at", { ascending: false });
+    const { data: lData } = await supabase
+      .from("listings")
+      .select("*")
+      .order("created_at", { ascending: false });
     if (lData && lData.length) setListings(lData as Listing[]);
+
     const { data: pData } = await supabase.from("profiles").select("*");
     if (pData) setAllProfiles(pData as Profile[]);
-    const { data: payData } = await supabase.from("payments").select("*").order("created_at", { ascending: false });
+
+    const { data: payData } = await supabase
+      .from("payments")
+      .select("*")
+      .order("created_at", { ascending: false });
     if (payData) setPayments(payData as PaymentRow[]);
   }
 
   async function loadProfile(userId: string, userEmail: string) {
     if (!supabase) return;
-    const { data } = await supabase.from("profiles").select("*").eq("id", userId).maybeSingle();
-    if (data) setProfile(data as Profile);
-    refreshData();
+    const { data, error } = await supabase
+      .from("profiles")
+      .select("*")
+      .eq("id", userId)
+      .maybeSingle();
+
+    if (error) {
+      setStatus({ type: "error", text: error.message });
+    }
+
+    if (data) {
+      setProfile(data as Profile);
+    } else {
+      const fallback: Profile = {
+        id: userId,
+        email: userEmail,
+        full_name: fullName.trim() || userEmail.split("@")[0] || "EstateHub User",
+        role: authRole,
+        whatsapp: whatsapp.replace(/\D/g, ""),
+        agency_bio: "",
+        avatar_url: "",
+        facebook: "",
+        instagram: "",
+        website: "",
+        is_verified: false,
+        plan: "free",
+      };
+      await supabase.from("profiles").upsert(fallback);
+      setProfile(fallback);
+    }
+    await refreshData();
   }
 
   async function handleAuth(e: React.FormEvent) {
     e.preventDefault();
     setStatus(null);
-    if (!supabase) return setStatus({ type: "error", text: "Missing Supabase env vars." });
+    if (!supabase) {
+      setStatus({ type: "error", text: "Missing Supabase env vars." });
+      return;
+    }
     setBusy(true);
     try {
       const cleanEmail = email.trim().toLowerCase();
       if (authMode === "login") {
-        const { error } = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: cleanEmail,
+          password,
+        });
         if (error) throw error;
+        if (data.user) {
+          await loadProfile(data.user.id, data.user.email || cleanEmail);
+        }
+        setStatus({ type: "ok", text: "Signed in." });
         setView("profile");
       } else {
-        const { data, error } = await supabase.auth.signUp({ email: cleanEmail, password });
+        const { data, error } = await supabase.auth.signUp({
+          email: cleanEmail,
+          password,
+        });
         if (error) throw error;
         if (data.user && data.session) {
           await supabase.from("profiles").upsert({
@@ -170,10 +231,15 @@ export default function App() {
             whatsapp: whatsapp.replace(/\D/g, ""),
           });
           await loadProfile(data.user.id, cleanEmail);
+          setStatus({ type: "ok", text: "Account created." });
           setView("profile");
         } else {
-          setStatus({ type: "ok", text: "Check email to confirm, then log in." });
+          setStatus({
+            type: "ok",
+            text: "Account created. Confirm your email or disable email confirmation in Supabase Auth, then sign in.",
+          });
           setAuthMode("login");
+          setView("auth");
         }
       }
       setPassword("");
@@ -222,12 +288,18 @@ export default function App() {
       approved: profile.role === "admin",
     });
     setBusy(false);
-    if (error) return setStatus({ type: "error", text: error.message });
+    if (error) {
+      setStatus({ type: "error", text: error.message });
+      return;
+    }
     setTitle("");
     setLocation("");
     setPriceLabel("");
     setImageUrl("");
-    setStatus({ type: "ok", text: profile.role === "admin" ? "Published." : "Submitted for admin approval." });
+    setStatus({
+      type: "ok",
+      text: profile.role === "admin" ? "Published to marketplace." : "Submitted for admin approval.",
+    });
     refreshData();
   }
 
@@ -244,7 +316,10 @@ export default function App() {
       status: "pending",
     });
     setBusy(false);
-    if (error) return setStatus({ type: "error", text: error.message });
+    if (error) {
+      setStatus({ type: "error", text: error.message });
+      return;
+    }
     setPayRef("");
     setStatus({ type: "ok", text: "Payment reference submitted for admin verification." });
     refreshData();
@@ -252,14 +327,22 @@ export default function App() {
 
   async function verifyPayment(pay: PaymentRow, approve: boolean) {
     if (!supabase) return;
-    await supabase.from("payments").update({ status: approve ? "verified" : "rejected" }).eq("id", pay.id);
+    await supabase
+      .from("payments")
+      .update({ status: approve ? "verified" : "rejected" })
+      .eq("id", pay.id);
     if (approve) {
       if (pay.purpose === "verification") {
         await supabase.from("profiles").update({ is_verified: true }).eq("id", pay.user_id);
       } else if (pay.purpose === "pro_plan") {
         await supabase.from("profiles").update({ plan: "pro" }).eq("id", pay.user_id);
       } else if (pay.listing_id) {
-        const tier = pay.purpose === "boost_vip" ? "VIP" : pay.purpose === "boost_featured" ? "Featured" : "Spotlight";
+        const tier =
+          pay.purpose === "boost_vip"
+            ? "VIP"
+            : pay.purpose === "boost_featured"
+              ? "Featured"
+              : "Spotlight";
         await supabase.from("listings").update({ boost_tier: tier, approved: true }).eq("id", pay.listing_id);
       }
     }
@@ -272,8 +355,33 @@ export default function App() {
     refreshData();
   }
 
+  async function updateUserRole(target: Profile, role: Role) {
+    if (!supabase) return;
+    const { error } = await supabase.from("profiles").update({ role }).eq("id", target.id);
+    if (error) {
+      setStatus({ type: "error", text: error.message });
+      return;
+    }
+    if (profile?.id === target.id) {
+      setProfile({ ...profile, role });
+    }
+    setStatus({ type: "ok", text: `${target.full_name || target.email} set to ${role}.` });
+    refreshData();
+  }
+
   const verifiedRevenue = useMemo(
-    () => payments.filter((p) => p.status === "verified").reduce((sum, p) => sum + Number(p.amount_ngn || 0), 0),
+    () =>
+      payments
+        .filter((p) => p.status === "verified")
+        .reduce((sum, p) => sum + Number(p.amount_ngn || 0), 0),
+    [payments]
+  );
+
+  const pendingRevenue = useMemo(
+    () =>
+      payments
+        .filter((p) => p.status === "pending")
+        .reduce((sum, p) => sum + Number(p.amount_ngn || 0), 0),
     [payments]
   );
 
@@ -282,30 +390,43 @@ export default function App() {
     const pendingPayments = payments.filter((p) => p.status === "pending");
     const missingWa = listings.filter((l) => !l.whatsapp || l.whatsapp.length < 10);
     const lines = [
-      `Queue: ${pendingListings.length} pending listings, ${pendingPayments.length} pending payments.`,
+      `Queue: ${pendingListings.length} pending listings, ${pendingPayments.length} pending payments (₦${pendingRevenue.toLocaleString()}).`,
       `Revenue: ₦${verifiedRevenue.toLocaleString()} verified across ${payments.filter((p) => p.status === "verified").length} transactions.`,
-      missingWa.length ? `Risk flag: ${missingWa.length} listing(s) missing valid WhatsApp numbers.` : "Risk flag: all listings have WhatsApp contacts.",
+      missingWa.length
+        ? `Risk flag: ${missingWa.length} listing(s) missing valid WhatsApp numbers.`
+        : "Risk flag: all listings have WhatsApp contacts.",
     ];
-    if (aiNote.trim()) lines.push(`Draft check ("${aiNote.trim()}"): include estate name, title/C of O status, and inspection fee rules.`);
+    if (aiNote.trim()) {
+      lines.push(
+        `Draft check ("${aiNote.trim()}"): include estate name, title/C of O status, service charge, and inspection terms.`
+      );
+    }
     return lines;
-  }, [listings, payments, verifiedRevenue, aiNote]);
+  }, [listings, payments, verifiedRevenue, pendingRevenue, aiNote]);
 
   const visibleListings = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return listings.filter((l) => {
-      const canSee = l.approved || profile?.role === "admin" || l.owner_id === profile?.id;
-      const matchType = typeFilter === "All" || l.type === typeFilter;
-      const matchQ = !q || l.title.toLowerCase().includes(q) || l.location.toLowerCase().includes(q);
-      return canSee && matchType && matchQ;
-    });
+    return listings
+      .filter((l) => {
+        const canSee = l.approved || profile?.role === "admin" || l.owner_id === profile?.id;
+        const matchType = typeFilter === "All" || l.type === typeFilter;
+        const matchQ =
+          !q || l.title.toLowerCase().includes(q) || l.location.toLowerCase().includes(q);
+        return canSee && matchType && matchQ;
+      })
+      .sort((a, b) => BOOST_RANK[b.boost_tier] - BOOST_RANK[a.boost_tier]);
   }, [listings, profile, search, typeFilter]);
 
   return (
     <>
       <nav className="navbar">
-        <div className="logo" onClick={() => setView("market")}>ESTATE<span>HUB</span></div>
+        <div className="logo" onClick={() => setView("market")}>
+          ESTATE<span>HUB</span>
+        </div>
         <div className="nav-actions">
-          <button className="btn btn-ghost" onClick={() => setView("market")}>Marketplace</button>
+          <button className="btn btn-ghost" onClick={() => setView("market")}>
+            Marketplace
+          </button>
           {profile?.role === "admin" && (
             <button className="btn btn-primary" onClick={() => setView("admin")}>
               Admin & AI (₦{verifiedRevenue.toLocaleString()})
@@ -313,27 +434,51 @@ export default function App() {
           )}
           {profile ? (
             <>
-              <button className="btn btn-primary" onClick={() => setView("profile")}>{profile.full_name || "Profile"}</button>
-              <button className="btn btn-ghost" onClick={async () => { await supabase?.auth.signOut(); setProfile(null); setView("market"); }}>Sign Out</button>
+              <button className="btn btn-primary" onClick={() => setView("profile")}>
+                {profile.full_name || "Profile"}
+              </button>
+              <button
+                className="btn btn-ghost"
+                onClick={async () => {
+                  await supabase?.auth.signOut();
+                  setProfile(null);
+                  setView("market");
+                }}
+              >
+                Sign Out
+              </button>
             </>
           ) : (
-            <button className="btn btn-primary" onClick={() => setView("auth")}>Log In / Register</button>
+            <button className="btn btn-primary" onClick={() => setView("auth")}>
+              Log In / Register
+            </button>
           )}
         </div>
       </nav>
 
       <main className="container">
         {!hasSupabaseConfig && <div className="alert alert-error">Missing Supabase env vars.</div>}
-        {status && <div className={`alert ${status.type === "ok" ? "alert-ok" : "alert-error"}`}>{status.text}</div>}
+        {status && (
+          <div className={`alert ${status.type === "ok" ? "alert-ok" : "alert-error"}`}>
+            {status.text}
+          </div>
+        )}
 
         {view === "market" && (
           <>
             <section className="hero">
               <h1>EstateHub Nigeria Marketplace</h1>
-              <p>Public guest browsing, verified agent storefronts, boosts, inspections, and admin moderation.</p>
+              <p>
+                Public guest browsing, verified agent storefronts, VIP/Featured boosts, revenue
+                verification, and AI co-admin moderation.
+              </p>
             </section>
             <div className="search-bar">
-              <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search city, estate, title..." />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search city, estate, title..."
+              />
               <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
                 <option value="All">All Types</option>
                 <option value="For Rent">For Rent</option>
@@ -346,16 +491,32 @@ export default function App() {
             <div className="grid">
               {visibleListings.map((item) => (
                 <article key={item.id} className="card">
-                  <div className="card-img" style={item.images?.[0] ? { backgroundImage: `url(${item.images[0]})` } : undefined}>
+                  <div
+                    className="card-img"
+                    style={
+                      item.images?.[0]
+                        ? { backgroundImage: `url(${item.images[0]})` }
+                        : undefined
+                    }
+                  >
                     <span className={`badge ${item.boost_tier === "VIP" ? "badge-vip" : ""}`}>
-                      {item.boost_tier !== "None" ? `${item.boost_tier} · ` : ""}{item.type}{!item.approved ? " · PENDING" : ""}
+                      {item.boost_tier !== "None" ? `${item.boost_tier} · ` : ""}
+                      {item.type}
+                      {!item.approved ? " · PENDING" : ""}
                     </span>
                   </div>
                   <div className="card-body">
                     <h3 className="card-title">{item.title}</h3>
                     <div className="muted">{item.location}</div>
                     <div className="price">{item.price_label}</div>
-                    <a className="btn btn-primary" href={`https://wa.me/${item.whatsapp}`} target="_blank" rel="noreferrer">WhatsApp Agent</a>
+                    <a
+                      className="btn btn-primary"
+                      href={`https://wa.me/${item.whatsapp}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      WhatsApp Agent
+                    </a>
                   </div>
                 </article>
               ))}
@@ -367,20 +528,68 @@ export default function App() {
           <section className="panel">
             <h2>{authMode === "login" ? "Log In" : "Register"}</h2>
             <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
-              <button className={`btn ${authMode === "login" ? "btn-primary" : "btn-ghost"}`} onClick={() => setAuthMode("login")}>Log In</button>
-              <button className={`btn ${authMode === "signup" ? "btn-primary" : "btn-ghost"}`} onClick={() => setAuthMode("signup")}>Register</button>
+              <button
+                className={`btn ${authMode === "login" ? "btn-primary" : "btn-ghost"}`}
+                onClick={() => setAuthMode("login")}
+              >
+                Log In
+              </button>
+              <button
+                className={`btn ${authMode === "signup" ? "btn-primary" : "btn-ghost"}`}
+                onClick={() => setAuthMode("signup")}
+              >
+                Register
+              </button>
             </div>
             <form className="form" onSubmit={handleAuth}>
               {authMode === "signup" && (
                 <>
-                  <label>Role<select value={authRole} onChange={(e) => setAuthRole(e.target.value as "seeker" | "agent")}><option value="agent">Agent</option><option value="seeker">Seeker</option></select></label>
-                  <label>Name<input required value={fullName} onChange={(e) => setFullName(e.target.value)} /></label>
-                  <label>WhatsApp<input value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} /></label>
+                  <label>
+                    Role
+                    <select
+                      value={authRole}
+                      onChange={(e) => setAuthRole(e.target.value as "seeker" | "agent")}
+                    >
+                      <option value="agent">Agent</option>
+                      <option value="seeker">Seeker</option>
+                    </select>
+                  </label>
+                  <label>
+                    Name
+                    <input
+                      required
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    WhatsApp
+                    <input value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} />
+                  </label>
                 </>
               )}
-              <label>Email<input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></label>
-              <label>Password<input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} /></label>
-              <button className="btn btn-primary" disabled={busy}>{busy ? "Working..." : "Submit"}</button>
+              <label>
+                Email
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                />
+              </label>
+              <label>
+                Password
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+              </label>
+              <button className="btn btn-primary" disabled={busy}>
+                {busy ? "Working..." : "Submit"}
+              </button>
             </form>
           </section>
         )}
@@ -388,32 +597,99 @@ export default function App() {
         {view === "profile" && profile && (
           <div style={{ display: "grid", gap: 20 }}>
             <section className="panel">
-              <h2>Profile & Storefront ({profile.role.toUpperCase()})</h2>
+              <h2>
+                Profile & Storefront ({profile.role.toUpperCase()}
+                {profile.is_verified ? " · VERIFIED" : ""} · {profile.plan.toUpperCase()})
+              </h2>
               <form className="form" onSubmit={handleSaveProfile}>
-                <label>Name<input value={profile.full_name} onChange={(e) => setProfile({ ...profile, full_name: e.target.value })} /></label>
-                <label>WhatsApp<input value={profile.whatsapp} onChange={(e) => setProfile({ ...profile, whatsapp: e.target.value })} /></label>
-                <label>Bio<textarea rows={2} value={profile.agency_bio} onChange={(e) => setProfile({ ...profile, agency_bio: e.target.value })} /></label>
-                <button className="btn btn-primary" disabled={busy}>Save Profile</button>
+                <label>
+                  Name
+                  <input
+                    value={profile.full_name}
+                    onChange={(e) => setProfile({ ...profile, full_name: e.target.value })}
+                  />
+                </label>
+                <label>
+                  WhatsApp
+                  <input
+                    value={profile.whatsapp}
+                    onChange={(e) => setProfile({ ...profile, whatsapp: e.target.value })}
+                  />
+                </label>
+                <label>
+                  Bio
+                  <textarea
+                    rows={2}
+                    value={profile.agency_bio}
+                    onChange={(e) => setProfile({ ...profile, agency_bio: e.target.value })}
+                  />
+                </label>
+                <button className="btn btn-primary" disabled={busy}>
+                  Save Profile
+                </button>
               </form>
             </section>
 
             <section className="panel">
               <h2>Post Property Listing</h2>
               <form className="form" onSubmit={handleCreateListing}>
-                <label>Title<input required value={title} onChange={(e) => setTitle(e.target.value)} /></label>
-                <label>Type<select value={type} onChange={(e) => setType(e.target.value as Listing["type"])}><option>For Rent</option><option>For Sale</option><option>Shortlet</option><option>Land</option><option>Commercial</option></select></label>
-                <label>Location<input required value={location} onChange={(e) => setLocation(e.target.value)} /></label>
-                <label>Price Label<input required placeholder="₦3,500,000 / yr" value={priceLabel} onChange={(e) => setPriceLabel(e.target.value)} /></label>
-                <label>Image URL<input placeholder="https://..." value={imageUrl} onChange={(e) => setImageUrl(e.target.value)} /></label>
-                <button className="btn btn-primary" disabled={busy}>Submit Listing</button>
+                <label>
+                  Title
+                  <input required value={title} onChange={(e) => setTitle(e.target.value)} />
+                </label>
+                <label>
+                  Type
+                  <select
+                    value={type}
+                    onChange={(e) => setType(e.target.value as Listing["type"])}
+                  >
+                    <option>For Rent</option>
+                    <option>For Sale</option>
+                    <option>Shortlet</option>
+                    <option>Land</option>
+                    <option>Commercial</option>
+                  </select>
+                </label>
+                <label>
+                  Location
+                  <input
+                    required
+                    value={location}
+                    onChange={(e) => setLocation(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Price Label
+                  <input
+                    required
+                    placeholder="₦3,500,000 / yr"
+                    value={priceLabel}
+                    onChange={(e) => setPriceLabel(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Image URL
+                  <input
+                    placeholder="https://..."
+                    value={imageUrl}
+                    onChange={(e) => setImageUrl(e.target.value)}
+                  />
+                </label>
+                <button className="btn btn-primary" disabled={busy}>
+                  Submit Listing
+                </button>
               </form>
             </section>
 
             <section className="panel">
               <h2>Boosts, Verification & Pro Checkout</h2>
               <form className="form" onSubmit={handleSubmitPayment}>
-                <label>Package
-                  <select value={payPurpose} onChange={(e) => setPayPurpose(e.target.value as PaymentRow["purpose"])}>
+                <label>
+                  Package
+                  <select
+                    value={payPurpose}
+                    onChange={(e) => setPayPurpose(e.target.value as PaymentRow["purpose"])}
+                  >
                     <option value="boost_spotlight">Spotlight Boost — ₦15,000</option>
                     <option value="boost_featured">Featured Boost — ₦35,000</option>
                     <option value="boost_vip">VIP Boost — ₦75,000</option>
@@ -421,31 +697,80 @@ export default function App() {
                     <option value="pro_plan">Pro Plan — ₦50,000</option>
                   </select>
                 </label>
-                <label>Listing ID (for boosts)
+                <label>
+                  Listing (for boosts)
                   <select value={payListingId} onChange={(e) => setPayListingId(e.target.value)}>
                     <option value="">None</option>
-                    {listings.filter((l) => l.owner_id === profile.id).map((l) => <option key={l.id} value={l.id}>{l.title}</option>)}
+                    {listings
+                      .filter((l) => l.owner_id === profile.id)
+                      .map((l) => (
+                        <option key={l.id} value={l.id}>
+                          {l.title}
+                        </option>
+                      ))}
                   </select>
                 </label>
-                <label>Transfer Reference<input required placeholder="TRF-12345" value={payRef} onChange={(e) => setPayRef(e.target.value)} /></label>
-                <button className="btn btn-primary" disabled={busy}>Log Payment for Verification</button>
+                <label>
+                  Transfer Reference
+                  <input
+                    required
+                    placeholder="TRF-12345"
+                    value={payRef}
+                    onChange={(e) => setPayRef(e.target.value)}
+                  />
+                </label>
+                <button className="btn btn-primary" disabled={busy}>
+                  Log Payment for Verification
+                </button>
               </form>
             </section>
           </div>
+        )}
+
+        {view === "profile" && !profile && (
+          <section className="panel">
+            <h2>Session not loaded yet</h2>
+            <p className="muted">
+              Confirm your email in Supabase Auth (or disable email confirmation for testing), then
+              sign in again.
+            </p>
+            <button className="btn btn-primary" onClick={() => setView("auth")}>
+              Back to Log In
+            </button>
+          </section>
         )}
 
         {view === "admin" && profile?.role === "admin" && (
           <div style={{ display: "grid", gap: 20 }}>
             <section className="panel">
               <h2>Revenue Summary</h2>
-              <p className="price">₦{verifiedRevenue.toLocaleString()} Verified</p>
+              <p className="price">
+                ₦{verifiedRevenue.toLocaleString()} Verified · ₦{pendingRevenue.toLocaleString()}{" "}
+                Pending
+              </p>
               {payments.map((p) => (
-                <div key={p.id} style={{ display: "flex", justifyContent: "space-between", gap: 8, padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
-                  <span>{p.purpose} · ₦{Number(p.amount_ngn).toLocaleString()} · {p.reference} ({p.status})</span>
+                <div
+                  key={p.id}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    padding: "8px 0",
+                    borderBottom: "1px solid var(--border)",
+                  }}
+                >
+                  <span>
+                    {p.purpose} · ₦{Number(p.amount_ngn).toLocaleString()} · {p.reference} (
+                    {p.status})
+                  </span>
                   {p.status === "pending" && (
                     <div style={{ display: "flex", gap: 6 }}>
-                      <button className="btn btn-primary" onClick={() => verifyPayment(p, true)}>Verify</button>
-                      <button className="btn btn-ghost" onClick={() => verifyPayment(p, false)}>Reject</button>
+                      <button className="btn btn-primary" onClick={() => verifyPayment(p, true)}>
+                        Verify
+                      </button>
+                      <button className="btn btn-ghost" onClick={() => verifyPayment(p, false)}>
+                        Reject
+                      </button>
                     </div>
                   )}
                 </div>
@@ -454,19 +779,68 @@ export default function App() {
 
             <section className="panel">
               <h2>AI Co-Admin</h2>
-              <input value={aiNote} onChange={(e) => setAiNote(e.target.value)} placeholder="Paste listing draft notes to audit..." style={{ width: "100%", padding: 10, marginBottom: 10 }} />
-              {aiReport.map((line, i) => <div key={i} className="muted" style={{ marginBottom: 6 }}>• {line}</div>)}
+              <input
+                value={aiNote}
+                onChange={(e) => setAiNote(e.target.value)}
+                placeholder="Paste listing draft notes to audit..."
+                style={{ width: "100%", padding: 10, marginBottom: 10 }}
+              />
+              {aiReport.map((line, i) => (
+                <div key={i} className="muted" style={{ marginBottom: 6 }}>
+                  • {line}
+                </div>
+              ))}
             </section>
 
             <section className="panel">
               <h2>Listing Moderation & Users</h2>
               {listings.map((l) => (
-                <div key={l.id} style={{ display: "flex", justifyContent: "space-between", gap: 8, padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
-                  <span>{l.title} ({l.approved ? "Approved" : "Pending"})</span>
-                  <button className="btn btn-ghost" onClick={() => toggleApproveListing(l)}>{l.approved ? "Unapprove" : "Approve"}</button>
+                <div
+                  key={l.id}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    padding: "8px 0",
+                    borderBottom: "1px solid var(--border)",
+                  }}
+                >
+                  <span>
+                    {l.title} ({l.boost_tier} · {l.approved ? "Approved" : "Pending"})
+                  </span>
+                  <button className="btn btn-ghost" onClick={() => toggleApproveListing(l)}>
+                    {l.approved ? "Unapprove" : "Approve"}
+                  </button>
                 </div>
               ))}
-              <div className="muted" style={{ marginTop: 12 }}>Registered accounts: {allProfiles.length}</div>
+              <div style={{ marginTop: 16 }}>
+                <strong>Accounts ({allProfiles.length})</strong>
+                {allProfiles.map((u) => (
+                  <div
+                    key={u.id}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 8,
+                      padding: "8px 0",
+                      borderBottom: "1px solid var(--border)",
+                    }}
+                  >
+                    <span>
+                      {u.full_name || u.email} ({u.role})
+                    </span>
+                    <select
+                      value={u.role}
+                      onChange={(e) => updateUserRole(u, e.target.value as Role)}
+                    >
+                      <option value="seeker">seeker</option>
+                      <option value="agent">agent</option>
+                      <option value="admin">admin</option>
+                    </select>
+                  </div>
+                ))}
+              </div>
             </section>
           </div>
         )}
