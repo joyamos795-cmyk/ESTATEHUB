@@ -304,6 +304,12 @@ textarea {
   color: var(--primary);
 }
 
+.pill-ok {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.pill-vip,
 .pill-gold {
   background: #fef7dc;
   color: #7c5f00;
@@ -317,3 +323,33 @@ textarea {
   color: var(--muted);
   font-size: 13px;
 }
+
+/* Profile & Admin Dashboards */
+.dash-wrap {
+  display: grid;
+  gap: 18px;
+}
+
+.dash-hero {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 20px;
+  flex-wrap: wrap;
+}
+
+.dash-avatar {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: var(--primary);
+  color: #fff;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-size: cover;
+  background-position
